@@ -9,6 +9,7 @@ from King import King
 from Knight import Knight
 from Pawn import Pawn
 from Piece import Piece
+from promotion import PROMOTION_CHOICES, isPromotionMove, pieceImagePath, promotePawn
 from Queen import Queen
 from Rook import Rook
 
@@ -18,6 +19,15 @@ HIGHLIGHT_COLOUR = (0, 200, 0)
 HIGHLIGHT_WIDTH  = 4
 OVERLAY_COLOUR   = (0, 0, 0, 150)    # translucent black over the board when the game ends
 BANNER_COLOUR    = (220, 30, 30)
+PROMOTION_PANEL_COLOUR = (245, 245, 240)
+PROMOTION_PANEL_BORDER = (45, 45, 45)
+PROMOTION_TILE_COLOUR  = (255, 255, 255)
+PROMOTION_TILE_BORDER  = (90, 90, 90)
+PROMOTION_TITLE_COLOUR = (30, 30, 30)
+PROMOTION_TILE_SIZE    = 100
+PROMOTION_TILE_GAP     = 8
+PROMOTION_PANEL_PADDING = 24
+PROMOTION_TITLE_HEIGHT = 40
 
 # Initialize pygame
 pygame.init()
@@ -193,6 +203,29 @@ def isCheckmate(board, isWhite, king):
     """True if the side `isWhite` is in check and has no legal move."""
     return kingUnderCheck(board, king) and not hasLegalMove(board, isWhite, king)
 
+def promotionPanelRect():
+    boardSize = SQUARE_SIZE * NO_OF_SQUARES
+    tilesWidth = len(PROMOTION_CHOICES) * PROMOTION_TILE_SIZE + (len(PROMOTION_CHOICES) - 1) * PROMOTION_TILE_GAP
+    width = tilesWidth + 2 * PROMOTION_PANEL_PADDING
+    height = PROMOTION_PANEL_PADDING * 2 + PROMOTION_TITLE_HEIGHT + PROMOTION_TILE_GAP + PROMOTION_TILE_SIZE
+    return pygame.Rect((boardSize - width) // 2, (boardSize - height) // 2, width, height)
+
+def promotionChoiceRects():
+    """Clickable tile for each promotion choice, keyed by piece class."""
+    panel = promotionPanelRect()
+    left = panel.x + PROMOTION_PANEL_PADDING
+    top = panel.y + PROMOTION_PANEL_PADDING + PROMOTION_TITLE_HEIGHT + PROMOTION_TILE_GAP
+    return {
+        pieceType: pygame.Rect(left + i * (PROMOTION_TILE_SIZE + PROMOTION_TILE_GAP), top, PROMOTION_TILE_SIZE, PROMOTION_TILE_SIZE)
+        for i, pieceType in enumerate(PROMOTION_CHOICES)
+    }
+
+def promotionChoiceAt(pos):
+    for pieceType, rect in promotionChoiceRects().items():
+        if rect.collidepoint(pos):
+            return pieceType
+    return None
+
 def main():
     screen = pygame.display.set_mode((SQUARE_SIZE * 8, SQUARE_SIZE * 8))
 
@@ -220,11 +253,12 @@ def main():
     state_running = True
 
     selectedPiece: Piece | None = None
+    promotionPawn: Pawn | None = None
     gameOver = False
 
     while state_running:
         printBoard(screen, board, selectedPiece.square if selectedPiece else None,
-                   "CHECKMATE" if gameOver else None)
+                   "CHECKMATE" if gameOver else None, promotionPawn)
 
         events = pygame.event.get()
         for event in events:
@@ -232,6 +266,19 @@ def main():
                 state_running = False
             if event.type == pygame.MOUSEBUTTONDOWN and not gameOver:
                 (x, y) = pygame.mouse.get_pos()
+
+                # A promotion must be chosen before any other move can be made.
+                if promotionPawn is not None:
+                    choice = promotionChoiceAt((x, y))
+                    if choice is not None:
+                        promoted = promotePawn(promotionPawn, choice)
+                        promoted.image = pygame.image.load(promoted.image_path)
+                        board.lastPieceMoved = promoted
+                        promotionPawn = None
+                        # The chosen piece can give check or cover escape squares.
+                        gameOver = isCheckmate(board, isWhiteTurn, whiteKing if isWhiteTurn else blackKing)
+                    continue
+
                 row, col = y // SQUARE_SIZE, x // SQUARE_SIZE
 
                 if selectedPiece is None:
@@ -260,12 +307,6 @@ def main():
                             movePiece(board, selectedPiece, row, col)
                             selectedPiece.hasMoved = True
 
-                            # Check for pawn promotion
-                            if isinstance(selectedPiece, Pawn) and ((selectedPiece.isWhite and selectedPiece.x == 0) or (not selectedPiece.isWhite and selectedPiece.x == 7)):
-                                selectedPiece.square.piece = Queen(x = selectedPiece.x, y = selectedPiece.y, path = '../img/' + ('white' if selectedPiece.isWhite else 'black') + '/queen.png', square = selectedPiece.square, isWhite = selectedPiece.isWhite)
-                                selectedPiece = selectedPiece.square.piece
-                                selectedPiece.image = pygame.image.load(selectedPiece.image_path)
-
                             # After successful move, flip turn variable
                             isWhiteTurn = not isWhiteTurn
 
@@ -278,15 +319,19 @@ def main():
                             # Update last piece moved
                             board.lastPieceMoved = selectedPiece
 
-                            # The side now to move is checkmated if it's in check with no legal move
-                            gameOver = isCheckmate(board, isWhiteTurn, whiteKing if isWhiteTurn else blackKing)
+                            if isinstance(selectedPiece, Pawn) and isPromotionMove(selectedPiece, row):
+                                # The move is complete; let the player pick the new piece before checking mate.
+                                promotionPawn = selectedPiece
+                            else:
+                                # The side now to move is checkmated if it's in check with no legal move
+                                gameOver = isCheckmate(board, isWhiteTurn, whiteKing if isWhiteTurn else blackKing)
 
                     # Remove selected piece
                     selectedPiece = None
 
         pygame.display.update()
 
-def printBoard(screen, board, selectedSquare=None, message=None):
+def printBoard(screen, board, selectedSquare=None, message=None, promotionPawn=None):
     for row in range(len(board.squares)):
         for col in range(len(board.squares[0])):
             square = board.squares[row][col]
@@ -308,6 +353,36 @@ def printBoard(screen, board, selectedSquare=None, message=None):
         screen.blit(overlay, (0, 0))
         text = bannerFont().render(message, True, BANNER_COLOUR)
         screen.blit(text, text.get_rect(center=screen.get_rect().center))
+
+    if promotionPawn is not None:
+        drawPromotionPrompt(screen, promotionPawn.isWhite)
+
+def drawPromotionPrompt(screen, isWhite):
+    """Dim the board and offer the four legal promotion pieces."""
+    overlay = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+    overlay.fill(OVERLAY_COLOUR)
+    screen.blit(overlay, (0, 0))
+
+    panel = promotionPanelRect()
+    pygame.draw.rect(screen, PROMOTION_PANEL_COLOUR, panel, border_radius=12)
+    pygame.draw.rect(screen, PROMOTION_PANEL_BORDER, panel, width=3, border_radius=12)
+    title = promotionFont().render("PAWN PROMOTION", True, PROMOTION_TITLE_COLOUR)
+    titleRect = title.get_rect(centerx=panel.centerx, centery=panel.y + PROMOTION_PANEL_PADDING + PROMOTION_TITLE_HEIGHT // 2)
+    screen.blit(title, titleRect)
+
+    for pieceType, rect in promotionChoiceRects().items():
+        pygame.draw.rect(screen, PROMOTION_TILE_COLOUR, rect, border_radius=8)
+        pygame.draw.rect(screen, PROMOTION_TILE_BORDER, rect, width=2, border_radius=8)
+        image = promotionImage(pieceType, isWhite)
+        screen.blit(image, image.get_rect(center=rect.center))
+
+@functools.cache
+def promotionImage(pieceType, isWhite):
+    return pygame.image.load(pieceImagePath(pieceType, isWhite))
+
+@functools.cache
+def promotionFont():
+    return pygame.font.Font(None, 40)
 
 @functools.cache
 def bannerFont():
